@@ -73,7 +73,7 @@ export const sheds: Shed[] = trips.flatMap((trip) => {
 export const farmNames = Array.from(new Set(sheds.map((shed) => shed.farm)));
 
 export function tripCost(trip: Trip) {
-  return trip.flightCost + trip.accommodation + trip.allowance + trip.nzLabour + trip.auCost;
+  return trip.flightCost + trip.allowance + trip.nzLabour + trip.auCost;
 }
 
 export function allocatedTripCost(trip: Trip) {

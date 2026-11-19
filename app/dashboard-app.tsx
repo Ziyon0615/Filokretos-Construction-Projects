@@ -15,6 +15,7 @@ import {
 type View = "Overview" | "Projects" | "Trips & costs" | "Scenario analysis" | "Data quality";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const marginTarget = 60;
 
 const views: { label: View; icon: string }[] = [
   { label: "Overview", icon: "OV" },
@@ -26,7 +27,7 @@ const views: { label: View; icon: string }[] = [
 
 const sourceTemplates: Record<string, string[]> = {
   "Shed master": ["Shed_ID", "Farm", "Trip_ID", "Area_sqm", "Direct_Floor_Cost", "Contract_Revenue", "Completion_Date"],
-  "Trip log": ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Accommodation", "Food_Allowance"],
+  "Trip log": ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Food_Allowance"],
   "NZ invoices": ["Invoice_ID", "Invoice_Month", "Trip_ID", "Labour_Cost_NZD", "Other_Expenses_NZD", "Total_NZD"],
   "AU Xero costs": ["Date", "Reference_ID", "Trip_ID", "Farm", "Category", "Amount_AUD"],
   "FX rates": ["Month", "NZD_to_AUD_Rate"],
@@ -167,7 +168,7 @@ export function DashboardApp() {
           {view === "Overview" && <Overview records={filteredSheds} tripRecords={tripRecords} />}
           {view === "Projects" && <Projects records={filteredSheds} tripRecords={tripRecords} onAdd={() => setProjectOpen(true)} />}
           {view === "Trips & costs" && <TripsAndCosts farm={farm} selectedTrip={tripId} tripRecords={tripRecords} />}
-          {view === "Scenario analysis" && <ScenarioAnalysis />}
+          {view === "Scenario analysis" && <ScenarioAnalysis records={shedRecords} tripRecords={tripRecords} />}
           {view === "Data quality" && <DataQuality />}
         </div>
       </main>
@@ -339,17 +340,17 @@ function Overview({ records, tripRecords }: { records: Shed[]; tripRecords: Trip
       <div className="metrics-grid">
         <Metric label="Contract revenue" value={compactAud.format(model.revenue)} note={`${records.length} completed floor units`} delta="GST exclusive" accent="#3b86e8" />
         <Metric label="Total cost" value={compactAud.format(model.totalCost)} note={`${pct(directShare)} direct floor cost`} delta="AUD normalized" accent="#7a5be7" />
-        <Metric label="Gross margin" value={pct(model.marginPct)} note={`${compactAud.format(model.margin)} contribution`} delta={`${Math.abs(model.marginPct - 50).toFixed(1)} pts below target`} warning accent="#ff8d73" />
+        <Metric label="Gross margin" value={pct(model.marginPct)} note={`${compactAud.format(model.margin)} contribution`} delta={targetComparison(model.marginPct)} warning={model.marginPct < marginTarget} accent="#ff8d73" />
         <Metric label="Cost per shed" value={compactAud.format(model.totalCost / records.length)} note={`${compactAud.format(model.logistics / records.length)} shared costs`} delta="Allocated by trip" accent="#68cfa8" />
       </div>
       <div className="overview-grid">
         <section className="panel">
-          <div className="panel-header"><div><h2>Margin by farm</h2><p>Gross margin after allocated logistics and labour</p></div><div className="legend"><span style={{ "--legend-color": "#3b86e8" } as React.CSSProperties}>Actual</span><span style={{ "--legend-color": "#ff8d73" } as React.CSSProperties}>50% target</span></div></div>
+          <div className="panel-header"><div><h2>Margin by farm</h2><p>Gross margin after allocated logistics and labour</p></div><div className="legend"><span style={{ "--legend-color": "#3b86e8" } as React.CSSProperties}>Actual</span><span style={{ "--legend-color": "#ff8d73" } as React.CSSProperties}>{marginTarget}% target</span></div></div>
           <div className="farm-chart">
             {farmRows.map((row) => (
               <div className="farm-row" key={row.name}>
                 <div className="farm-name">{row.name}<span>{row.count} sheds</span></div>
-                <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.min(row.marginPct / 0.6, 100)}%` }} /><div className="bar-target" title="50% target" /></div>
+                <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.min(Math.max((row.marginPct / marginTarget) * 100, 0), 100)}%` }} /><div className="bar-target" title={`${marginTarget}% target`} /></div>
                 <div className="bar-value">{pct(row.marginPct)}</div>
               </div>
             ))}
@@ -404,7 +405,7 @@ function ProjectRows({ records, tripRecords }: { records: Shed[]; tripRecords: T
       <thead><tr><th>Shed</th><th>Farm</th><th>Trip</th><th>Revenue</th><th>Total cost</th><th>Margin</th><th>Status</th></tr></thead>
       <tbody>{records.map((shed) => {
         const economics = shedEconomics(shed, tripRecords);
-        return <tr key={shed.id}><td className="id-cell">{shed.id}<span className="sub-cell">{shed.areaSqm.toLocaleString()} m²</span></td><td>{shed.farm}</td><td>{shed.tripId}</td><td>{aud.format(shed.revenue)}</td><td>{aud.format(economics.totalCost)}</td><td><span className={`margin-pill ${economics.marginPct >= 50 ? "good" : "low"}`}>{pct(economics.marginPct)}</span></td><td><span className="status-pill complete">Complete</span></td></tr>;
+        return <tr key={shed.id}><td className="id-cell">{shed.id}<span className="sub-cell">{shed.areaSqm.toLocaleString()} m²</span></td><td>{shed.farm}</td><td>{shed.tripId}</td><td>{aud.format(shed.revenue)}</td><td>{aud.format(economics.totalCost)}</td><td><span className={`margin-pill ${economics.marginPct >= marginTarget ? "good" : "low"}`}>{pct(economics.marginPct)}</span></td><td><span className="status-pill complete">Complete</span></td></tr>;
       })}</tbody>
     </table></div>
   );
@@ -417,7 +418,6 @@ function TripsAndCosts({ farm, selectedTrip, tripRecords }: { farm: "All farms" 
     ["NZ labour", visibleTrips.reduce((sum, item) => sum + item.nzLabour, 0)],
     ["AU-side costs", visibleTrips.reduce((sum, item) => sum + item.auCost, 0)],
     ["Flights", visibleTrips.reduce((sum, item) => sum + item.flightCost, 0)],
-    ["Accommodation", visibleTrips.reduce((sum, item) => sum + item.accommodation, 0)],
     ["Allowances", visibleTrips.reduce((sum, item) => sum + item.allowance, 0)],
   ] as const;
   return (
@@ -432,30 +432,60 @@ function TripsAndCosts({ farm, selectedTrip, tripRecords }: { farm: "All farms" 
   );
 }
 
-function ScenarioAnalysis() {
-  const [batch, setBatch] = useState(4);
-  const [revenue, setRevenue] = useState(88500);
-  const [direct, setDirect] = useState(45800);
-  const [trip, setTrip] = useState(32500);
+type ScenarioInputs = { batch: number; revenue: number; direct: number; trip: number };
+
+function ScenarioAnalysis({ records, tripRecords }: { records: Shed[]; tripRecords: Trip[] }) {
+  const actuals = useMemo<ScenarioInputs>(() => ({
+    batch: tripRecords.length ? Math.min(6, Math.max(1, Math.round(average(tripRecords, (item) => item.batchSize)))) : 4,
+    revenue: records.length ? average(records, (item) => item.revenue) : 88500,
+    direct: records.length ? average(records, (item) => item.directCost) : 45800,
+    trip: tripRecords.length ? Math.max(5000, average(tripRecords, tripCost)) : 32500,
+  }), [records, tripRecords]);
+  const [overrides, setOverrides] = useState<Partial<ScenarioInputs>>({});
+  const batch = overrides.batch ?? actuals.batch;
+  const revenue = overrides.revenue ?? actuals.revenue;
+  const direct = overrides.direct ?? actuals.direct;
+  const trip = overrides.trip ?? actuals.trip;
+  const directStep = actuals.direct < 5000 ? 50 : 500;
+  const revenueBounds = currencyBounds(actuals.revenue, 70000, 110000, 500);
+  const directBounds = currencyBounds(actuals.direct, 30000, 60000, directStep);
+  const tripMax = Math.max(50000, Math.ceil((actuals.trip * 1.25) / 500) * 500);
   const costPerShed = direct + trip / batch;
   const margin = revenue - costPerShed;
-  const marginPct = (margin / revenue) * 100;
-  const gap = marginPct - 50;
-  const scenarios = Array.from({ length: 6 }, (_, index) => ({ size: index + 1, value: ((revenue - direct - trip / (index + 1)) / revenue) * 100 }));
+  const marginPct = revenue ? (margin / revenue) * 100 : 0;
+  const gap = marginPct - marginTarget;
+  const scenarios = Array.from({ length: 6 }, (_, index) => ({ size: index + 1, value: revenue ? ((revenue - direct - trip / (index + 1)) / revenue) * 100 : 0 }));
+  const change = (key: keyof ScenarioInputs) => (value: number) => setOverrides((current) => ({ ...current, [key]: value }));
   return (
     <div className="scenario-layout">
-      <section className="panel"><div className="panel-header"><div><h2>Scenario assumptions</h2><p>Adjust the commercial and trip inputs</p></div></div>
-        <RangeControl label="Sheds completed per trip" value={`${batch}`} min={1} max={6} step={1} current={batch} onChange={setBatch} />
-        <RangeControl label="Revenue per shed" value={aud.format(revenue)} min={70000} max={110000} step={500} current={revenue} onChange={setRevenue} />
-        <RangeControl label="Direct cost per shed" value={aud.format(direct)} min={30000} max={60000} step={500} current={direct} onChange={setDirect} />
-        <RangeControl label="Fixed trip cost" value={aud.format(trip)} min={10000} max={50000} step={500} current={trip} onChange={setTrip} />
+      <section className="panel"><div className="panel-header"><div><h2>Scenario assumptions</h2><p>Starts with averages from the current data</p></div><button className="button secondary scenario-reset" type="button" onClick={() => setOverrides({})}>Reset to actuals</button></div>
+        <RangeControl label="Sheds completed per trip" value={`${batch}`} min={1} max={6} step={1} current={batch} onChange={change("batch")} />
+        <RangeControl label="Revenue per shed" value={aud.format(revenue)} min={revenueBounds.min} max={revenueBounds.max} step={500} current={revenue} onChange={change("revenue")} />
+        <RangeControl label="Direct cost per shed" value={aud.format(direct)} min={directBounds.min} max={directBounds.max} step={directStep} current={direct} onChange={change("direct")} />
+        <RangeControl label="Fixed trip cost" value={aud.format(trip)} min={5000} max={tripMax} step={500} current={trip} onChange={change("trip")} />
       </section>
-      <section className="panel scenario-result"><div className="scenario-kicker">Projected gross margin</div><div className="scenario-big">{pct(marginPct)}</div><div className="scenario-caption">{gap >= 0 ? `${gap.toFixed(1)} points above` : `${Math.abs(gap).toFixed(1)} points below`} the 50% target</div>
+      <section className="panel scenario-result"><div className="scenario-kicker">Projected gross margin</div><div className="scenario-big">{pct(marginPct)}</div><div className="scenario-caption">{gap >= 0 ? `${gap.toFixed(1)} points above` : `${Math.abs(gap).toFixed(1)} points below`} the {marginTarget}% target</div>
         <div className="scenario-cards"><div className="scenario-mini"><span>Cost per shed</span><strong>{aud.format(costPerShed)}</strong></div><div className="scenario-mini"><span>Margin per shed</span><strong>{aud.format(margin)}</strong></div><div className="scenario-mini"><span>Trip cost per shed</span><strong>{aud.format(trip / batch)}</strong></div></div>
         <div className="scenario-bars" aria-label="Projected margin by batch size">{scenarios.map((scenario) => <div className="scenario-bar-wrap" key={scenario.size} title={`${scenario.size} sheds: ${pct(scenario.value)}`}><div className={`scenario-bar ${scenario.size === batch ? "active" : ""}`} style={{ height: `${Math.max(8, scenario.value * 2.4)}px` }} /><span>{scenario.size}</span></div>)}</div>
       </section>
     </div>
   );
+}
+
+function average<T>(items: T[], getValue: (item: T) => number) {
+  return items.reduce((sum, item) => sum + getValue(item), 0) / items.length;
+}
+
+function currencyBounds(value: number, defaultMin: number, defaultMax: number, step: number) {
+  return {
+    min: Math.max(0, Math.min(defaultMin, Math.floor((value * 0.75) / step) * step)),
+    max: Math.max(defaultMax, Math.ceil((value * 1.25) / step) * step),
+  };
+}
+
+function targetComparison(value: number) {
+  const gap = value - marginTarget;
+  return `${Math.abs(gap).toFixed(1)} pts ${gap >= 0 ? "above" : "below"} target`;
 }
 
 function RangeControl({ label, value, min, max, step, current, onChange }: { label: string; value: string; min: number; max: number; step: number; current: number; onChange: (value: number) => void }) {

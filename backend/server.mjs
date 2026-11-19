@@ -16,7 +16,7 @@ const seedDemoData = process.env.SEED_DEMO_DATA === "true";
 
 const importSources = {
   "shed-master": { name: "Shed master", columns: ["Shed_ID", "Farm", "Trip_ID", "Area_sqm", "Direct_Floor_Cost", "Contract_Revenue", "Completion_Date"] },
-  "trip-log": { name: "Trip log", columns: ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Accommodation", "Food_Allowance"] },
+  "trip-log": { name: "Trip log", columns: ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Food_Allowance"] },
   "nz-invoices": { name: "NZ invoices", columns: ["Invoice_ID", "Invoice_Month", "Trip_ID", "Labour_Cost_NZD", "Other_Expenses_NZD", "Total_NZD"] },
   "au-xero-costs": { name: "AU Xero costs", columns: ["Date", "Reference_ID", "Trip_ID", "Farm", "Category", "Amount_AUD"] },
   "fx-rates": { name: "FX rates", columns: ["Month", "NZD_to_AUD_Rate"] },
@@ -296,7 +296,7 @@ async function createMarginReport({ farm, tripId, period }) {
   ];
 
   for (const row of rows) {
-    const tripCostCents = row.flight_cost_cents + row.accommodation_cents + row.allowance_cents + row.nz_labour_cents + row.au_cost_cents;
+    const tripCostCents = row.flight_cost_cents + row.allowance_cents + row.nz_labour_cents + row.au_cost_cents;
     const logistics = tripCostCents / row.batch_size / 100;
     const directCost = row.direct_cost_cents / 100;
     const revenue = row.revenue_cents / 100;
@@ -352,7 +352,7 @@ async function importRows(sourceKey, source, filename, rows, user) {
             flight_cost_cents=EXCLUDED.flight_cost_cents, accommodation_cents=EXCLUDED.accommodation_cents, allowance_cents=EXCLUDED.allowance_cents, au_cost_cents=EXCLUDED.au_cost_cents`, [
           requiredText(record, "Trip_ID", rowNumber), requiredText(record, "Farm", rowNumber), startDate,
           endDate, requiredNumber(record, "Sheds_Completed", rowNumber, { positive: true, integer: true }),
-          Math.round(requiredNumber(record, "Flight_Cost", rowNumber, { nonNegative: true }) * 100), Math.round(requiredNumber(record, "Accommodation", rowNumber, { nonNegative: true }) * 100),
+          Math.round(requiredNumber(record, "Flight_Cost", rowNumber, { nonNegative: true }) * 100), 0,
           Math.round(requiredNumber(record, "Food_Allowance", rowNumber, { nonNegative: true }) * 100), Math.round(vehicleCost * 100),
         ]);
       }

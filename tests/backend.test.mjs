@@ -74,7 +74,7 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
 
   const sourceHeaders = {
     "shed-master": ["Shed_ID", "Farm", "Trip_ID", "Area_sqm", "Direct_Floor_Cost", "Contract_Revenue", "Completion_Date"],
-    "trip-log": ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Accommodation", "Food_Allowance"],
+    "trip-log": ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Food_Allowance"],
     "nz-invoices": ["Invoice_ID", "Invoice_Month", "Trip_ID", "Labour_Cost_NZD", "Other_Expenses_NZD", "Total_NZD"],
     "au-xero-costs": ["Date", "Reference_ID", "Trip_ID", "Farm", "Category", "Amount_AUD"],
     "fx-rates": ["Month", "NZD_to_AUD_Rate"],
@@ -94,7 +94,7 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
 
   const tripWorkbook = new ExcelJS.Workbook();
   await tripWorkbook.xlsx.load(tripTemplateBuffer);
-  tripWorkbook.worksheets[0].addRow(["TEST-01", "Quarry Farm", "2026-01-05", "2026-01-12", 2, 1200, 1400, 600, 750]);
+  tripWorkbook.worksheets[0].addRow(["TEST-01", "Quarry Farm", "2026-01-05", "2026-01-12", 2, 1200, 600]);
   const tripXlsx = Buffer.from(await tripWorkbook.xlsx.writeBuffer());
   const tripImport = await fetch(`${baseUrl}/api/imports/trip-log`, {
     method: "POST",
@@ -163,6 +163,7 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
   assert.deepEqual(reportSheet.getRow(1).values.slice(1), ["Shed ID", "Farm", "Trip ID", "Completion Date", "Area sqm", "Revenue AUD", "Direct Cost AUD", "Allocated Trip Cost AUD", "Total Cost AUD", "Margin AUD", "Margin Percent"]);
   assert.equal(reportSheet.rowCount, 3);
   assert.deepEqual([reportSheet.getCell("A2").value, reportSheet.getCell("A3").value].sort(), ["TEST-01-S01", "TEST-01-S02"]);
+  assert.equal(reportSheet.getCell("H2").value, 1631.25);
 
   const unauthorizedExport = await fetch(`${baseUrl}/api/exports/margin-report`);
   assert.equal(unauthorizedExport.status, 401);

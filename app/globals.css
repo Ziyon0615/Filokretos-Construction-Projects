@@ -91,7 +91,7 @@ h1 { margin-bottom: 7px; font-size: clamp(28px, 3vw, 40px); letter-spacing: -.04
 .bar-track { position: relative; height: 18px; background: #eef0eb; border-radius: 6px; overflow: hidden; }
 .bar-fill { height: 100%; border-radius: 6px; background: var(--forest-2); position: relative; }
 .bar-fill::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.13)); }
-.bar-target { position: absolute; left: 83.33%; top: -3px; bottom: -3px; width: 2px; background: var(--amber); }
+.bar-target { position: absolute; left: calc(100% - 2px); top: -3px; bottom: -3px; width: 2px; background: var(--amber); }
 .bar-value { font-size: 12px; font-weight: 760; text-align: right; }
 .cost-visual { display: flex; align-items: center; gap: 22px; }
 .donut { --direct: 82%; width: 132px; height: 132px; flex: 0 0 132px; border-radius: 50%; background: conic-gradient(#2a2725 0 var(--direct), var(--forest-2) var(--direct) 100%); position: relative; }
@@ -141,6 +141,7 @@ h1 { margin-bottom: 7px; font-size: clamp(28px, 3vw, 40px); letter-spacing: -.04
 .control-row label { font-size: 11px; font-weight: 680; }
 .control-value { color: var(--forest); font-size: 12px; font-weight: 800; }
 .range { width: 100%; accent-color: var(--forest-2); }
+.scenario-reset { padding: 7px 10px; white-space: nowrap; }
 .scenario-result { color: #fff; background: var(--forest); border: 0; position: relative; overflow: hidden; }
 .scenario-result::after { content: ""; position: absolute; right: -70px; top: -70px; width: 200px; height: 200px; border-radius: 50%; border: 40px solid rgba(217,241,102,.08); }
 .scenario-kicker { color: var(--lime); font-size: 10px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
