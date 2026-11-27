@@ -150,6 +150,8 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
   const data = await dashboard.json();
   assert.equal(data.trips.length, 1);
   assert.equal(data.sheds.length, 2);
+  assert.equal(data.trips[0].flightCost, 1092);
+  assert.equal(data.trips[0].allowance, 546);
   assert.equal(data.trips[0].nzLabour, 1137.5);
   assert.equal(data.trips[0].auCost, 325);
 
@@ -163,7 +165,7 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
   assert.deepEqual(reportSheet.getRow(1).values.slice(1), ["Shed ID", "Farm", "Trip ID", "Completion Date", "Area sqm", "Revenue AUD", "Direct Cost AUD", "Allocated Trip Cost AUD", "Total Cost AUD", "Margin AUD", "Margin Percent"]);
   assert.equal(reportSheet.rowCount, 3);
   assert.deepEqual([reportSheet.getCell("A2").value, reportSheet.getCell("A3").value].sort(), ["TEST-01-S01", "TEST-01-S02"]);
-  assert.equal(reportSheet.getCell("H2").value, 1631.25);
+  assert.equal(reportSheet.getCell("H2").value, 1550.25);
 
   const unauthorizedExport = await fetch(`${baseUrl}/api/exports/margin-report`);
   assert.equal(unauthorizedExport.status, 401);

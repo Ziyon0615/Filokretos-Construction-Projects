@@ -54,6 +54,13 @@ const compactAud = new Intl.NumberFormat("en-AU", {
   maximumFractionDigits: 1,
 });
 
+const preciseAud = new Intl.NumberFormat("en-AU", {
+  style: "currency",
+  currency: "AUD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 function pct(value: number) {
   return `${value.toFixed(1)}%`;
 }
@@ -339,9 +346,9 @@ function Overview({ records, tripRecords }: { records: Shed[]; tripRecords: Trip
     <>
       <div className="metrics-grid">
         <Metric label="Contract revenue" value={compactAud.format(model.revenue)} note={`${records.length} completed floor units`} delta="GST exclusive" accent="#3b86e8" />
-        <Metric label="Total cost" value={compactAud.format(model.totalCost)} note={`${pct(directShare)} direct floor cost`} delta="AUD normalized" accent="#7a5be7" />
-        <Metric label="Gross margin" value={pct(model.marginPct)} note={`${compactAud.format(model.margin)} contribution`} delta={targetComparison(model.marginPct)} warning={model.marginPct < marginTarget} accent="#ff8d73" />
-        <Metric label="Cost per shed" value={compactAud.format(model.totalCost / records.length)} note={`${compactAud.format(model.logistics / records.length)} shared costs`} delta="Allocated by trip" accent="#68cfa8" />
+        <Metric label="Total cost" value={preciseAud.format(model.totalCost)} note={`${pct(directShare)} direct floor cost`} delta="AUD normalized" accent="#7a5be7" />
+        <Metric label="Gross margin" value={`${model.marginPct.toFixed(2)}%`} note={`${preciseAud.format(model.margin)} contribution`} delta={targetComparison(model.marginPct)} warning={model.marginPct < marginTarget} accent="#ff8d73" />
+        <Metric label="Cost per shed" value={preciseAud.format(model.totalCost / records.length)} note={`${preciseAud.format(model.logistics / records.length)} shared costs`} delta="Allocated by trip" accent="#68cfa8" />
       </div>
       <div className="overview-grid">
         <section className="panel">

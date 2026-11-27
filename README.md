@@ -69,9 +69,11 @@ workbooks. Import the sources in this order:
 5. AU Xero costs
 
 The trip log accepts the current workbook format without `Vehicle_Cost`;
-vehicle costs remain supported when that optional column is present. NZ invoice
-totals are converted to AUD using the matching monthly FX rate, and AU Xero
-costs are included in each trip's allocated cost and margin.
+vehicle costs remain supported when that optional column is present. Flight
+costs and food allowances are converted to AUD using the FX rate for the trip's
+start month. Importing or re-importing the FX rates automatically refreshes
+those trip costs. NZ invoice totals use their matching monthly FX rate, and AU
+Xero costs are included in each trip's allocated cost and margin.
 
 ## Deployment direction
 

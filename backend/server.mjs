@@ -216,6 +216,54 @@ function requiredMonth(row, column, rowNumber) {
   return value;
 }
 
+function importedRecord(row) {
+  return typeof row.data_json === "string" ? JSON.parse(row.data_json) : row.data_json;
+}
+
+function importedMonth(value) {
+  const text = String(value ?? "").trim();
+  const date = new Date(text.length === 10 ? `${text}T00:00:00Z` : text);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 7);
+}
+
+async function revalueImportedTripCosts(database) {
+  const { rows: rateRows } = await database.query(`SELECT import_rows.data_json
+    FROM import_rows JOIN import_batches ON import_batches.id = import_rows.batch_id
+    WHERE import_batches.source = $1
+    ORDER BY import_batches.created_at DESC, import_rows.id DESC`, [importSources["fx-rates"].name]);
+  const ratesByMonth = new Map();
+  for (const row of rateRows) {
+    const record = importedRecord(row);
+    const month = String(record.Month ?? "").trim();
+    const rate = Number(record.NZD_to_AUD_Rate);
+    if (month && !ratesByMonth.has(month) && Number.isFinite(rate) && rate > 0) ratesByMonth.set(month, rate);
+  }
+  if (!ratesByMonth.size) return;
+
+  const { rows: tripRows } = await database.query(`SELECT import_rows.data_json
+    FROM import_rows JOIN import_batches ON import_batches.id = import_rows.batch_id
+    WHERE import_batches.source = $1
+    ORDER BY import_batches.created_at DESC, import_rows.id DESC`, [importSources["trip-log"].name]);
+  const latestTrips = new Map();
+  for (const row of tripRows) {
+    const record = importedRecord(row);
+    const tripId = String(record.Trip_ID ?? "").trim();
+    if (tripId && !latestTrips.has(tripId)) latestTrips.set(tripId, record);
+  }
+
+  for (const [tripId, record] of latestTrips) {
+    const rate = ratesByMonth.get(importedMonth(record.Start_Date));
+    const flightCost = Number(record.Flight_Cost);
+    const foodAllowance = Number(record.Food_Allowance);
+    if (rate === undefined || !Number.isFinite(flightCost) || !Number.isFinite(foodAllowance)) continue;
+    await database.query("UPDATE trips SET flight_cost_cents = $1, allowance_cents = $2 WHERE id = $3", [
+      Math.round(flightCost * rate * 100),
+      Math.round(foodAllowance * rate * 100),
+      tripId,
+    ]);
+  }
+}
+
 async function parseWorkbook(buffer, filename, source) {
   const workbook = new ExcelJS.Workbook();
   if (filename.toLowerCase().endsWith(".csv")) {
@@ -415,6 +463,7 @@ async function importRows(sourceKey, source, filename, rows, user) {
     for (const [tripId, total] of auTotalsByTrip) {
       await client.query("UPDATE trips SET au_cost_cents = $1 WHERE id = $2", [Math.round(total * 100), tripId]);
     }
+    if (sourceKey === "trip-log" || sourceKey === "fx-rates") await revalueImportedTripCosts(client);
     await client.query("COMMIT");
     return batchId;
   } catch (error) {
@@ -547,6 +596,7 @@ const server = createServer(async (request, response) => {
 
 await initializeDatabase();
 await seedDatabase();
+await revalueImportedTripCosts(pool);
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`Filokreto API listening on http://localhost:${port}`);
