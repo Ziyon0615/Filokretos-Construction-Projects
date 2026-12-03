@@ -59,6 +59,21 @@ test("PostgreSQL API imports one consolidation workbook and replaces the active 
   assert.equal(seededDashboard.trips.length, 14);
   assert.equal(seededDashboard.sheds.length, 52);
 
+  const invalidWorkbook = await fetch(`${baseUrl}/api/imports/consolidation`, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      Origin: origin,
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "X-File-Name": "invalid.xlsx",
+    },
+    body: Buffer.from("This is not an Excel workbook."),
+  });
+  assert.equal(invalidWorkbook.status, 400);
+  const dashboardAfterInvalidImport = await fetch(`${baseUrl}/api/dashboard`, { headers: { Cookie: cookie, Origin: origin } }).then((response) => response.json());
+  assert.equal(dashboardAfterInvalidImport.trips.length, 14);
+  assert.equal(dashboardAfterInvalidImport.sheds.length, 52);
+
   const oldTemplate = await fetch(`${baseUrl}/api/templates/trip-log`, { headers: { Cookie: cookie, Origin: origin } });
   assert.equal(oldTemplate.status, 404);
   const oldDatasetImport = await fetch(`${baseUrl}/api/imports/trip-log`, {

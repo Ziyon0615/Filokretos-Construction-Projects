@@ -530,7 +530,11 @@ function ImportModal({ onClose, onImported }: { onClose: () => void; onImported:
         setResult({ type: "error", message: data.error ?? "The spreadsheet could not be imported." });
         return;
       }
-      await onImported();
+      const refreshed = await onImported();
+      if (!refreshed) {
+        setResult({ type: "error", message: "The workbook was imported, but the dashboard could not refresh. Reload the page to show the new data." });
+        return;
+      }
       setResult({ type: "success", message: `${data.sheds ?? 0} sheds across ${data.trips ?? 0} trips imported. The previous dataset was replaced.` });
       setSelectedFile(null);
       if (fileRef.current) fileRef.current.value = "";
