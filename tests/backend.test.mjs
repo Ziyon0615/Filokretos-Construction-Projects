@@ -113,6 +113,22 @@ test("PostgreSQL API imports one consolidation workbook and replaces the active 
     body: JSON.stringify({ id: "TEMP-SHED", tripId: "T-01", areaSqm: 100, directCost: 5000, revenue: 30000, completionDate: "2024-05-31" }),
   });
   assert.equal(createProject.status, 201);
+  const createResult = await createProject.json();
+  assert.equal(createResult.project.farm, "Meriki Farm 2");
+  assert.equal(createResult.tripBatchSize, 6);
+
+  const updatedDashboard = await fetch(`${baseUrl}/api/dashboard`, { headers: { Cookie: cookie, Origin: origin } }).then((response) => response.json());
+  assert.equal(updatedDashboard.sheds.length, 53);
+  assert.equal(updatedDashboard.sheds.some((shed) => shed.id === "TEMP-SHED"), true);
+  assert.equal(updatedDashboard.trips.find((trip) => trip.id === "T-01").batchSize, 6);
+  const updatedTripById = new Map(updatedDashboard.trips.map((trip) => [trip.id, trip]));
+  const updatedRevenue = updatedDashboard.sheds.reduce((sum, shed) => sum + shed.revenue, 0);
+  const updatedCost = updatedDashboard.sheds.reduce((sum, shed) => {
+    const trip = updatedTripById.get(shed.tripId);
+    return sum + shed.directCost + (trip.flightCost + trip.allowance + trip.nzLabour + trip.auCost) / trip.batchSize;
+  }, 0);
+  assert.ok(Math.abs(updatedRevenue - (dashboardRevenue + 30_000)) < 0.01);
+  assert.ok(Math.abs(updatedCost - (dashboardCost + 5_000)) < 0.1);
 
   const reimported = await fetch(`${baseUrl}/api/imports/consolidation`, {
     method: "POST",

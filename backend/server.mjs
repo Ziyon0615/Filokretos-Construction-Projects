@@ -384,19 +384,32 @@ const server = createServer(async (request, response) => {
       const project = await readJson(request);
       const id = requiredText(project, "id", 1);
       const tripId = requiredText(project, "tripId", 1);
-      const { rows: tripRows } = await pool.query("SELECT farm FROM trips WHERE id = $1", [tripId]);
-      const trip = tripRows[0];
-      if (!trip) throw new ValidationError("Select an existing trip for this project.");
-      const { rows: existingRows } = await pool.query("SELECT id FROM sheds WHERE id = $1", [id]);
-      if (existingRows[0]) throw new ValidationError("A project with this Shed ID already exists.");
-      await pool.query(`INSERT INTO sheds (id, farm, trip_id, area_sqm, direct_cost_cents, revenue_cents, completion_date, status)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'Complete')`, [
-        id, trip.farm, tripId, requiredNumber(project, "areaSqm", 1, { positive: true }),
-        Math.round(requiredNumber(project, "directCost", 1) * 100), Math.round(requiredNumber(project, "revenue", 1) * 100),
-        requiredDate(project, "completionDate", 1),
-      ]);
-      const { rows: projectRows } = await pool.query("SELECT * FROM sheds WHERE id = $1", [id]);
-      return sendJson(response, 201, { project: mapShed(projectRows[0]) });
+      const areaSqm = requiredNumber(project, "areaSqm", 1, { positive: true });
+      const directCost = requiredNumber(project, "directCost", 1, { nonNegative: true });
+      const revenue = requiredNumber(project, "revenue", 1, { nonNegative: true });
+      const completionDate = requiredDate(project, "completionDate", 1);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: tripRows } = await client.query("SELECT farm FROM trips WHERE id = $1 FOR UPDATE", [tripId]);
+        const trip = tripRows[0];
+        if (!trip) throw new ValidationError("Select an existing trip for this project.");
+        const { rows: existingRows } = await client.query("SELECT id FROM sheds WHERE id = $1", [id]);
+        if (existingRows[0]) throw new ValidationError("A project with this Shed ID already exists.");
+        const { rows: projectRows } = await client.query(`INSERT INTO sheds (id, farm, trip_id, area_sqm, direct_cost_cents, revenue_cents, completion_date, status)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Complete') RETURNING *`, [
+          id, trip.farm, tripId, areaSqm, Math.round(directCost * 100), Math.round(revenue * 100), completionDate,
+        ]);
+        const { rows: countRows } = await client.query("SELECT COUNT(*)::int AS count FROM sheds WHERE trip_id = $1", [tripId]);
+        await client.query("UPDATE trips SET batch_size = $1 WHERE id = $2", [countRows[0].count, tripId]);
+        await client.query("COMMIT");
+        return sendJson(response, 201, { project: mapShed(projectRows[0]), tripBatchSize: countRows[0].count });
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
     }
 
     return sendJson(response, 404, { error: "Not found" });
