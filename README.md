@@ -27,8 +27,10 @@ Open `http://localhost:3000`. The command starts both services:
 - PostgreSQL API: `http://localhost:4000`
 
 Sign in with the values you supplied for `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
-There is no hardcoded demo login. Demo project records are also disabled unless
-`SEED_DEMO_DATA=true` is set explicitly.
+There is no hardcoded demo login. On first start after this dataset version is
+deployed, the API replaces older project data with the bundled consolidation
+workbook. Set `LOAD_DEFAULT_DATASET=false` only for isolated tests or an
+intentionally empty database.
 
 ## Environment
 
@@ -41,7 +43,7 @@ Important settings include:
 - `DATABASE_URL_UNPOOLED`: direct Neon URL used for startup schema migrations
 - `ADMIN_EMAIL` and `ADMIN_PASSWORD`: credentials for the production admin
 - `ADMIN_DISPLAY_NAME`: optional name shown for the admin
-- `SEED_DEMO_DATA`: leave `false` in production
+- `LOAD_DEFAULT_DATASET`: keep `true` to apply the versioned workbook reset
 - `SESSION_HOURS`: authenticated session lifetime
 - `COOKIE_SECURE` and `COOKIE_SAME_SITE`: production cookie settings
 
@@ -59,21 +61,15 @@ Never commit the real Neon URLs or admin password.
 
 ## Excel imports
 
-Use the **Import source data** action in the dashboard to load the latest
-workbooks. Import the sources in this order:
+Use **Import workbook** to upload one `.xlsx` file. The workbook must contain
+`Shed_Master`, `Trip_Log`, `NZ_Invoices`, `OZ_Xero_Costs`, and `FX_Rates`.
+Import is all-or-nothing: the API validates the relationships and formulas,
+then replaces the complete active dataset in one transaction.
 
-1. Trip log
-2. Shed master
-3. FX rates
-4. NZ invoices
-5. AU Xero costs
-
-The trip log accepts the current workbook format without `Vehicle_Cost`;
-vehicle costs remain supported when that optional column is present. Flight
-costs and food allowances are converted to AUD using the FX rate for the trip's
-start month. Importing or re-importing the FX rates automatically refreshes
-those trip costs. NZ invoice totals use their matching monthly FX rate, and AU
-Xero costs are included in each trip's allocated cost and margin.
+The API reproduces the workbook model: trip-month FX conversion for flights
+and food, invoice-month FX conversion for NZ costs, AU Xero totals by trip,
+trip logistics allocated by sheds completed, total cost, gross margin, farm
+rollups, and trip-to-shed count reconciliation.
 
 ## Deployment direction
 

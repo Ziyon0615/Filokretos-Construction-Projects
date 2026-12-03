@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { Readable } from "node:stream";
 import ExcelJS from "exceljs";
+import { parseConsolidationWorkbook, WorkbookValidationError } from "./consolidation-workbook.mjs";
 import { closeDatabase, initializeDatabase, pool } from "./database.mjs";
 
 const port = Number(process.env.PORT ?? 4000);
@@ -12,37 +13,8 @@ const cookieSameSite = process.env.COOKIE_SAME_SITE ?? "Lax";
 const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD ?? "";
 const adminDisplayName = process.env.ADMIN_DISPLAY_NAME?.trim() || "Filokreto Director";
-const seedDemoData = process.env.SEED_DEMO_DATA === "true";
-
-const importSources = {
-  "shed-master": { name: "Shed master", columns: ["Shed_ID", "Farm", "Trip_ID", "Area_sqm", "Direct_Floor_Cost", "Contract_Revenue", "Completion_Date"] },
-  "trip-log": { name: "Trip log", columns: ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Food_Allowance"] },
-  "nz-invoices": { name: "NZ invoices", columns: ["Invoice_ID", "Invoice_Month", "Trip_ID", "Labour_Cost_NZD", "Other_Expenses_NZD", "Total_NZD"] },
-  "au-xero-costs": { name: "AU Xero costs", columns: ["Date", "Reference_ID", "Trip_ID", "Farm", "Category", "Amount_AUD"] },
-  "fx-rates": { name: "FX rates", columns: ["Month", "NZD_to_AUD_Rate"] },
-};
-
-const demoTrips = [
-  ["MF2-01", "Meriki Farm 2", "2024-03-04", "2024-03-14", 4, 4200, 3450, 1900, 16300, 5400],
-  ["MF2-02", "Meriki Farm 2", "2024-04-08", "2024-04-18", 4, 4380, 3510, 1960, 16550, 5120],
-  ["MF2-03", "Meriki Farm 2", "2024-05-13", "2024-05-23", 4, 4150, 3680, 2020, 16900, 5480],
-  ["SF1-01", "Springdale Farm 1", "2024-07-01", "2024-07-13", 5, 4560, 4250, 2400, 20500, 6340],
-  ["SF1-02", "Springdale Farm 1", "2024-08-05", "2024-08-17", 5, 4420, 4380, 2450, 20900, 6180],
-  ["SF1-03", "Springdale Farm 1", "2024-09-09", "2024-09-19", 4, 4280, 3660, 1980, 16800, 5250],
-  ["SF2-01", "Springdale Farm 2", "2025-02-03", "2025-02-15", 5, 4720, 4460, 2520, 21100, 6520],
-  ["SF2-02", "Springdale Farm 2", "2025-03-10", "2025-03-22", 5, 4680, 4550, 2570, 21500, 6410],
-  ["SF2-03", "Springdale Farm 2", "2025-04-14", "2025-04-24", 4, 4490, 3820, 2080, 17300, 5590],
-  ["QF-01", "Quarry Farm", "2025-07-07", "2025-07-17", 4, 4810, 3940, 2140, 17850, 5820],
-  ["QF-02", "Quarry Farm", "2025-08-11", "2025-08-21", 4, 4760, 4020, 2180, 18100, 5960],
-  ["QF-03", "Quarry Farm", "2025-09-15", "2025-09-25", 4, 4890, 4080, 2210, 18400, 6110],
-];
-
-const farmEconomics = {
-  "Meriki Farm 2": { revenue: 90000, direct: 46300, area: 2250 },
-  "Springdale Farm 1": { revenue: 85500, direct: 44700, area: 2140 },
-  "Springdale Farm 2": { revenue: 88300, direct: 45900, area: 2210 },
-  "Quarry Farm": { revenue: 92500, direct: 47900, area: 2320 },
-};
+const loadDefaultDataset = process.env.LOAD_DEFAULT_DATASET !== "false";
+const defaultDatasetVersion = "chicken-shed-consolidation-2026-11-27";
 
 function hashPassword(password, salt) {
   return scryptSync(password, salt, 64).toString("hex");
@@ -61,41 +33,19 @@ async function seedDatabase() {
   }
 
   const salt = randomBytes(16).toString("hex");
-  await pool.query(`INSERT INTO users (email, display_name, role, password_hash, password_salt)
+  const { rows: userRows } = await pool.query(`INSERT INTO users (email, display_name, role, password_hash, password_salt)
     VALUES ($1, $2, 'director', $3, $4)
     ON CONFLICT (email) DO UPDATE SET display_name = EXCLUDED.display_name, role = EXCLUDED.role,
-      password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt`,
+      password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt
+    RETURNING id`,
   [adminEmail, adminDisplayName, hashPassword(adminPassword, salt), salt]);
 
-  if (!seedDemoData) return;
-  const { rows: countRows } = await pool.query("SELECT COUNT(*) AS count FROM trips");
-  if (Number(countRows[0].count) > 0) return;
-
-  const client = await pool.connect();
-  await client.query("BEGIN");
-  try {
-    for (const trip of demoTrips) {
-      const [id, farm, startDate, endDate, batchSize, flight, accommodation, allowance, nzLabour, auCost] = trip;
-      await client.query(`INSERT INTO trips (id, farm, start_date, end_date, batch_size, flight_cost_cents, accommodation_cents, allowance_cents, nz_labour_cents, au_cost_cents)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [id, farm, startDate, endDate, batchSize, flight * 100, accommodation * 100, allowance * 100, nzLabour * 100, auCost * 100]);
-      const base = farmEconomics[farm];
-      for (let index = 0; index < batchSize; index += 1) {
-        const sequence = index + 1;
-        const revenue = base.revenue + ((index % 4) - 1.5) * 620;
-        const directCost = base.direct + ((index % 3) - 1) * 410;
-        await client.query(`INSERT INTO sheds (id, farm, trip_id, area_sqm, direct_cost_cents, revenue_cents, completion_date, status)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Complete')`,
-        [`${id}-S${String(sequence).padStart(2, "0")}`, farm, id, base.area + index * 18, Math.round(directCost * 100), Math.round(revenue * 100), endDate]);
-      }
-    }
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  if (!loadDefaultDataset) return;
+  const { rows: metadataRows } = await pool.query("SELECT value FROM app_metadata WHERE key = 'default_dataset_version'");
+  if (metadataRows[0]?.value === defaultDatasetVersion) return;
+  const workbook = await readFile(new URL("../sample-data/Chicken_Shed_Consolidation.xlsx", import.meta.url));
+  const model = await parseConsolidationWorkbook(workbook);
+  await replaceDataset(model, "Chicken_Shed_Consolidation.xlsx", userRows[0].id, { markDefault: true });
 }
 
 function setCors(request, response) {
@@ -178,16 +128,6 @@ function mapShed(row) {
   };
 }
 
-function cellValue(value) {
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  if (value && typeof value === "object") {
-    if ("result" in value) return cellValue(value.result);
-    if ("richText" in value) return value.richText.map((part) => part.text).join("");
-    if ("text" in value) return value.text;
-  }
-  return value ?? "";
-}
-
 function requiredText(row, column, rowNumber) {
   const value = String(row[column] ?? "").trim();
   if (!value) throw new ValidationError(`Row ${rowNumber}: ${column} is required.`);
@@ -210,97 +150,71 @@ function requiredDate(row, column, rowNumber) {
   return date.toISOString().slice(0, 10);
 }
 
-function requiredMonth(row, column, rowNumber) {
-  const value = requiredText(row, column, rowNumber);
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) throw new ValidationError(`Row ${rowNumber}: ${column} must use YYYY-MM format.`);
-  return value;
-}
+async function replaceDataset(model, filename, userId, { markDefault = false } = {}) {
+  const batchId = randomUUID();
+  const importedRows = Object.values(model.sourceRows).reduce((sum, rows) => sum + rows.length, 0);
+  const client = await pool.connect();
+  await client.query("BEGIN");
+  try {
+    await client.query("DELETE FROM sheds");
+    await client.query("DELETE FROM trips");
+    await client.query("DELETE FROM import_batches");
 
-function importedRecord(row) {
-  return typeof row.data_json === "string" ? JSON.parse(row.data_json) : row.data_json;
-}
+    await client.query(
+      "INSERT INTO import_batches (id, source, filename, row_count, imported_by) VALUES ($1, $2, $3, $4, $5)",
+      [batchId, "Consolidation workbook", filename, importedRows, userId],
+    );
 
-function importedMonth(value) {
-  const text = String(value ?? "").trim();
-  const date = new Date(text.length === 10 ? `${text}T00:00:00Z` : text);
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 7);
-}
+    for (const trip of model.trips) {
+      await client.query(`INSERT INTO trips (id, farm, start_date, end_date, batch_size, flight_cost_cents, accommodation_cents, allowance_cents, nz_labour_cents, au_cost_cents)
+        VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9)`, [
+        trip.id,
+        trip.farm,
+        trip.startDate,
+        trip.endDate,
+        trip.batchSize,
+        Math.round(trip.flightCost * 100),
+        Math.round(trip.allowance * 100),
+        Math.round(trip.nzLabour * 100),
+        Math.round(trip.auCost * 100),
+      ]);
+    }
 
-async function revalueImportedTripCosts(database) {
-  const { rows: rateRows } = await database.query(`SELECT import_rows.data_json
-    FROM import_rows JOIN import_batches ON import_batches.id = import_rows.batch_id
-    WHERE import_batches.source = $1
-    ORDER BY import_batches.created_at DESC, import_rows.id DESC`, [importSources["fx-rates"].name]);
-  const ratesByMonth = new Map();
-  for (const row of rateRows) {
-    const record = importedRecord(row);
-    const month = String(record.Month ?? "").trim();
-    const rate = Number(record.NZD_to_AUD_Rate);
-    if (month && !ratesByMonth.has(month) && Number.isFinite(rate) && rate > 0) ratesByMonth.set(month, rate);
+    for (const shed of model.sheds) {
+      await client.query(`INSERT INTO sheds (id, farm, trip_id, area_sqm, direct_cost_cents, revenue_cents, completion_date, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'Complete')`, [
+        shed.id,
+        shed.farm,
+        shed.tripId,
+        shed.areaSqm,
+        Math.round(shed.directCost * 100),
+        Math.round(shed.revenue * 100),
+        shed.completionDate,
+      ]);
+    }
+
+    for (const [sheet, rows] of Object.entries(model.sourceRows)) {
+      for (const { rowNumber, record } of rows) {
+        await client.query(
+          "INSERT INTO import_rows (batch_id, row_number, data_json) VALUES ($1, $2, $3)",
+          [batchId, rowNumber, JSON.stringify({ sheet, ...record })],
+        );
+      }
+    }
+
+    if (markDefault) {
+      await client.query(`INSERT INTO app_metadata (key, value, updated_at)
+        VALUES ('default_dataset_version', $1, CURRENT_TIMESTAMP)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`, [defaultDatasetVersion]);
+    }
+    await client.query("COMMIT");
+    return { batchId, importedRows };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
-  if (!ratesByMonth.size) return;
-
-  const { rows: tripRows } = await database.query(`SELECT import_rows.data_json
-    FROM import_rows JOIN import_batches ON import_batches.id = import_rows.batch_id
-    WHERE import_batches.source = $1
-    ORDER BY import_batches.created_at DESC, import_rows.id DESC`, [importSources["trip-log"].name]);
-  const latestTrips = new Map();
-  for (const row of tripRows) {
-    const record = importedRecord(row);
-    const tripId = String(record.Trip_ID ?? "").trim();
-    if (tripId && !latestTrips.has(tripId)) latestTrips.set(tripId, record);
-  }
-
-  for (const [tripId, record] of latestTrips) {
-    const rate = ratesByMonth.get(importedMonth(record.Start_Date));
-    const flightCost = Number(record.Flight_Cost);
-    const foodAllowance = Number(record.Food_Allowance);
-    if (rate === undefined || !Number.isFinite(flightCost) || !Number.isFinite(foodAllowance)) continue;
-    await database.query("UPDATE trips SET flight_cost_cents = $1, allowance_cents = $2 WHERE id = $3", [
-      Math.round(flightCost * rate * 100),
-      Math.round(foodAllowance * rate * 100),
-      tripId,
-    ]);
-  }
-}
-
-async function parseWorkbook(buffer, filename, source) {
-  const workbook = new ExcelJS.Workbook();
-  if (filename.toLowerCase().endsWith(".csv")) {
-    await workbook.csv.read(Readable.from([buffer]));
-  } else {
-    await workbook.xlsx.load(buffer);
-  }
-  const worksheet = workbook.worksheets[0];
-  if (!worksheet) throw new ValidationError("The workbook does not contain a worksheet.");
-  const headers = worksheet.getRow(1).values.slice(1).map((value) => String(cellValue(value)).trim());
-  const missing = source.columns.filter((column) => !headers.includes(column));
-  if (missing.length) throw new ValidationError(`Missing required columns: ${missing.join(", ")}.`);
-
-  const rows = [];
-  worksheet.eachRow({ includeEmpty: false }, (sheetRow, rowNumber) => {
-    if (rowNumber === 1) return;
-    const record = Object.fromEntries(headers.map((header, index) => [header, cellValue(sheetRow.getCell(index + 1).value)]));
-    if (Object.values(record).some((value) => String(value).trim() !== "")) rows.push({ rowNumber, record });
-  });
-  if (!rows.length) throw new ValidationError("The spreadsheet has headers but no data rows.");
-  if (rows.length > 5000) throw new ValidationError("A single import can contain at most 5,000 rows.");
-  return rows;
-}
-
-async function createTemplate(source) {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = "Filokreto Cost & Margin Monitor";
-  workbook.created = new Date();
-  const worksheet = workbook.addWorksheet("Data", { views: [{ state: "frozen", ySplit: 1 }] });
-  worksheet.columns = source.columns.map((header) => ({ header, key: header, width: Math.max(16, header.length + 3) }));
-  const header = worksheet.getRow(1);
-  header.height = 26;
-  header.font = { bold: true, color: { argb: "FFFFFFFF" } };
-  header.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF286FD7" } };
-  header.alignment = { vertical: "middle", horizontal: "center" };
-  worksheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: source.columns.length } };
-  return workbook.xlsx.writeBuffer();
 }
 
 async function createMarginReport({ farm, tripId, period }) {
@@ -378,102 +292,6 @@ async function createMarginReport({ farm, tripId, period }) {
   return workbook.xlsx.writeBuffer();
 }
 
-async function importRows(sourceKey, source, filename, rows, user) {
-  const batchId = randomUUID();
-  const nzTotalsByTrip = new Map();
-  const auTotalsByTrip = new Map();
-  const client = await pool.connect();
-  await client.query("BEGIN");
-  try {
-    await client.query("INSERT INTO import_batches (id, source, filename, row_count, imported_by) VALUES ($1, $2, $3, $4, $5)", [batchId, source.name, filename, rows.length, user.id]);
-    for (const { rowNumber, record } of rows) {
-      if (sourceKey === "trip-log") {
-        const startDate = requiredDate(record, "Start_Date", rowNumber);
-        const endDate = requiredDate(record, "End_Date", rowNumber);
-        if (endDate < startDate) throw new ValidationError(`Row ${rowNumber}: End_Date cannot be before Start_Date.`);
-        const vehicleCost = record.Vehicle_Cost === undefined || String(record.Vehicle_Cost).trim() === ""
-          ? 0
-          : requiredNumber(record, "Vehicle_Cost", rowNumber, { nonNegative: true });
-        await client.query(`INSERT INTO trips (id, farm, start_date, end_date, batch_size, flight_cost_cents, accommodation_cents, allowance_cents, nz_labour_cents, au_cost_cents)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9)
-          ON CONFLICT(id) DO UPDATE SET farm=EXCLUDED.farm, start_date=EXCLUDED.start_date, end_date=EXCLUDED.end_date, batch_size=EXCLUDED.batch_size,
-            flight_cost_cents=EXCLUDED.flight_cost_cents, accommodation_cents=EXCLUDED.accommodation_cents, allowance_cents=EXCLUDED.allowance_cents, au_cost_cents=EXCLUDED.au_cost_cents`, [
-          requiredText(record, "Trip_ID", rowNumber), requiredText(record, "Farm", rowNumber), startDate,
-          endDate, requiredNumber(record, "Sheds_Completed", rowNumber, { positive: true, integer: true }),
-          Math.round(requiredNumber(record, "Flight_Cost", rowNumber, { nonNegative: true }) * 100), 0,
-          Math.round(requiredNumber(record, "Food_Allowance", rowNumber, { nonNegative: true }) * 100), Math.round(vehicleCost * 100),
-        ]);
-      }
-      if (sourceKey === "shed-master") {
-        const tripId = requiredText(record, "Trip_ID", rowNumber);
-        const { rows: tripRows } = await client.query("SELECT id, farm FROM trips WHERE id = $1", [tripId]);
-        const trip = tripRows[0];
-        if (!trip) throw new ValidationError(`Row ${rowNumber}: Trip_ID ${tripId} does not exist. Import the trip log first.`);
-        const farm = requiredText(record, "Farm", rowNumber);
-        if (trip.farm !== farm) throw new ValidationError(`Row ${rowNumber}: Farm must match the selected trip (${trip.farm}).`);
-        await client.query(`INSERT INTO sheds (id, farm, trip_id, area_sqm, direct_cost_cents, revenue_cents, completion_date, status)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Complete')
-          ON CONFLICT(id) DO UPDATE SET farm=EXCLUDED.farm, trip_id=EXCLUDED.trip_id, area_sqm=EXCLUDED.area_sqm, direct_cost_cents=EXCLUDED.direct_cost_cents,
-            revenue_cents=EXCLUDED.revenue_cents, completion_date=EXCLUDED.completion_date, status='Complete'`, [
-          requiredText(record, "Shed_ID", rowNumber), farm, tripId,
-          requiredNumber(record, "Area_sqm", rowNumber, { positive: true }), Math.round(requiredNumber(record, "Direct_Floor_Cost", rowNumber, { nonNegative: true }) * 100),
-          Math.round(requiredNumber(record, "Contract_Revenue", rowNumber, { nonNegative: true }) * 100), requiredDate(record, "Completion_Date", rowNumber),
-        ]);
-      }
-      if (sourceKey === "nz-invoices") {
-        requiredText(record, "Invoice_ID", rowNumber);
-        requiredMonth(record, "Invoice_Month", rowNumber);
-        const tripId = requiredText(record, "Trip_ID", rowNumber);
-        const { rows: tripRows } = await client.query("SELECT id FROM trips WHERE id = $1", [tripId]);
-        if (!tripRows[0]) throw new ValidationError(`Row ${rowNumber}: Trip_ID ${tripId} does not exist. Import the trip log first.`);
-        const labour = requiredNumber(record, "Labour_Cost_NZD", rowNumber, { nonNegative: true });
-        const other = requiredNumber(record, "Other_Expenses_NZD", rowNumber, { nonNegative: true });
-        const total = requiredNumber(record, "Total_NZD", rowNumber, { nonNegative: true });
-        if (Math.abs(labour + other - total) > 0.01) throw new ValidationError(`Row ${rowNumber}: Total_NZD must equal Labour_Cost_NZD plus Other_Expenses_NZD.`);
-        const { rows: fxRows } = await client.query(`SELECT import_rows.data_json->>'NZD_to_AUD_Rate' AS rate
-          FROM import_rows JOIN import_batches ON import_batches.id = import_rows.batch_id
-          WHERE import_batches.source = $1 AND import_rows.data_json->>'Month' = $2
-          ORDER BY import_batches.created_at DESC, import_rows.id DESC LIMIT 1`, [importSources["fx-rates"].name, record.Invoice_Month]);
-        if (!fxRows[0]) throw new ValidationError(`Row ${rowNumber}: No FX rate found for Invoice_Month ${record.Invoice_Month}. Import the FX rates first.`);
-        const convertedTotal = total * Number(fxRows[0].rate);
-        nzTotalsByTrip.set(tripId, (nzTotalsByTrip.get(tripId) ?? 0) + convertedTotal);
-      }
-      if (sourceKey === "au-xero-costs") {
-        requiredDate(record, "Date", rowNumber);
-        requiredText(record, "Reference_ID", rowNumber);
-        const tripId = requiredText(record, "Trip_ID", rowNumber);
-        const { rows: tripRows } = await client.query("SELECT farm FROM trips WHERE id = $1", [tripId]);
-        const trip = tripRows[0];
-        if (!trip) throw new ValidationError(`Row ${rowNumber}: Trip_ID ${tripId} does not exist. Import the trip log first.`);
-        const farm = requiredText(record, "Farm", rowNumber);
-        if (trip.farm !== farm) throw new ValidationError(`Row ${rowNumber}: Farm must match the selected trip (${trip.farm}).`);
-        requiredText(record, "Category", rowNumber);
-        const amount = requiredNumber(record, "Amount_AUD", rowNumber, { nonNegative: true });
-        auTotalsByTrip.set(tripId, (auTotalsByTrip.get(tripId) ?? 0) + amount);
-      }
-      if (sourceKey === "fx-rates") {
-        requiredMonth(record, "Month", rowNumber);
-        requiredNumber(record, "NZD_to_AUD_Rate", rowNumber, { positive: true });
-      }
-      await client.query("INSERT INTO import_rows (batch_id, row_number, data_json) VALUES ($1, $2, $3)", [batchId, rowNumber, JSON.stringify(record)]);
-    }
-    for (const [tripId, total] of nzTotalsByTrip) {
-      await client.query("UPDATE trips SET nz_labour_cents = $1 WHERE id = $2", [Math.round(total * 100), tripId]);
-    }
-    for (const [tripId, total] of auTotalsByTrip) {
-      await client.query("UPDATE trips SET au_cost_cents = $1 WHERE id = $2", [Math.round(total * 100), tripId]);
-    }
-    if (sourceKey === "trip-log" || sourceKey === "fx-rates") await revalueImportedTripCosts(client);
-    await client.query("COMMIT");
-    return batchId;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
 const server = createServer(async (request, response) => {
   if (!setCors(request, response)) return sendJson(response, 403, { error: "Origin is not allowed" });
   if (request.method === "OPTIONS") return response.writeHead(204).end();
@@ -537,32 +355,27 @@ const server = createServer(async (request, response) => {
       return response.end(Buffer.from(buffer));
     }
 
-    const templateMatch = url.pathname.match(/^\/api\/templates\/([a-z-]+)$/);
-    if (request.method === "GET" && templateMatch) {
-      if (!await sessionUser(request)) return sendJson(response, 401, { error: "Not authenticated" });
-      const source = importSources[templateMatch[1]];
-      if (!source) return sendJson(response, 404, { error: "Unknown import source" });
-      const buffer = await createTemplate(source);
-      const filename = `${templateMatch[1]}-template.xlsx`;
-      response.writeHead(200, {
-        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="${filename}"`,
-        "Cache-Control": "no-store",
-      });
-      return response.end(Buffer.from(buffer));
-    }
-
-    const importMatch = url.pathname.match(/^\/api\/imports\/([a-z-]+)$/);
-    if (request.method === "POST" && importMatch) {
+    if (request.method === "POST" && url.pathname === "/api/imports/consolidation") {
       const user = await sessionUser(request);
       if (!user) return sendJson(response, 401, { error: "Not authenticated" });
-      const source = importSources[importMatch[1]];
-      if (!source) return sendJson(response, 404, { error: "Unknown import source" });
       const filename = decodeURIComponent(String(request.headers["x-file-name"] ?? "import.xlsx"));
-      if (!/\.(xlsx|csv)$/i.test(filename)) throw new ValidationError("Only .xlsx and .csv files are accepted.");
-      const rows = await parseWorkbook(await readBuffer(request), filename, source);
-      const batchId = await importRows(importMatch[1], source, filename, rows, user);
-      return sendJson(response, 201, { batchId, source: source.name, importedRows: rows.length, updatesDashboard: true });
+      if (!/\.xlsx$/i.test(filename)) throw new ValidationError("Only a consolidated .xlsx workbook is accepted.");
+      let model;
+      try {
+        model = await parseConsolidationWorkbook(await readBuffer(request));
+      } catch (error) {
+        if (error instanceof WorkbookValidationError) throw new ValidationError(error.message);
+        throw error;
+      }
+      const result = await replaceDataset(model, filename, user.id);
+      return sendJson(response, 201, {
+        ...result,
+        source: "Consolidation workbook",
+        trips: model.trips.length,
+        sheds: model.sheds.length,
+        summary: model.summary,
+        updatesDashboard: true,
+      });
     }
 
     if (request.method === "POST" && url.pathname === "/api/projects") {
@@ -596,7 +409,6 @@ const server = createServer(async (request, response) => {
 
 await initializeDatabase();
 await seedDatabase();
-await revalueImportedTripCosts(pool);
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`Filokreto API listening on http://localhost:${port}`);

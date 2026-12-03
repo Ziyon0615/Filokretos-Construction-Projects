@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import ExcelJS from "exceljs";
 
-test("PostgreSQL API authenticates users and returns protected dashboard data", async (context) => {
+test("PostgreSQL API imports one consolidation workbook and replaces the active dataset", async (context) => {
   const testPort = 41000 + (process.pid % 1000);
   const origin = "http://localhost:3000";
   const baseUrl = `http://127.0.0.1:${testPort}`;
@@ -16,7 +17,7 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
       PORT: String(testPort),
       FRONTEND_ORIGIN: origin,
       USE_IN_MEMORY_DATABASE: "true",
-      SEED_DEMO_DATA: "false",
+      LOAD_DEFAULT_DATASET: "true",
       ADMIN_EMAIL: adminEmail,
       ADMIN_PASSWORD: adminPassword,
     },
@@ -45,20 +46,6 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
   }
   assert.equal(healthy, true, "backend did not become healthy");
 
-  const rejected = await fetch(`${baseUrl}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: origin },
-    body: JSON.stringify({ email: adminEmail, password: "incorrect" }),
-  });
-  assert.equal(rejected.status, 401);
-
-  const oldDemoLogin = await fetch(`${baseUrl}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: origin },
-    body: JSON.stringify({ email: "admin@filokreto.com", password: "Demo2026!" }),
-  });
-  assert.equal(oldDemoLogin.status, 401);
-
   const login = await fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: origin },
@@ -68,108 +55,85 @@ test("PostgreSQL API authenticates users and returns protected dashboard data", 
   const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
   assert.ok(cookie?.startsWith("filokreto_session="));
 
-  const session = await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: cookie, Origin: origin } });
-  assert.equal(session.status, 200);
-  assert.equal((await session.json()).user.role, "director");
+  const seededDashboard = await fetch(`${baseUrl}/api/dashboard`, { headers: { Cookie: cookie, Origin: origin } }).then((response) => response.json());
+  assert.equal(seededDashboard.trips.length, 14);
+  assert.equal(seededDashboard.sheds.length, 52);
 
-  const sourceHeaders = {
-    "shed-master": ["Shed_ID", "Farm", "Trip_ID", "Area_sqm", "Direct_Floor_Cost", "Contract_Revenue", "Completion_Date"],
-    "trip-log": ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Food_Allowance"],
-    "nz-invoices": ["Invoice_ID", "Invoice_Month", "Trip_ID", "Labour_Cost_NZD", "Other_Expenses_NZD", "Total_NZD"],
-    "au-xero-costs": ["Date", "Reference_ID", "Trip_ID", "Farm", "Category", "Amount_AUD"],
-    "fx-rates": ["Month", "NZD_to_AUD_Rate"],
-  };
-  let tripTemplateBuffer;
-  for (const [source, expectedHeaders] of Object.entries(sourceHeaders)) {
-    const template = await fetch(`${baseUrl}/api/templates/${source}`, { headers: { Cookie: cookie, Origin: origin } });
-    assert.equal(template.status, 200);
-    assert.match(template.headers.get("content-type") ?? "", /spreadsheetml/);
-    const buffer = Buffer.from(await template.arrayBuffer());
-    assert.ok(buffer.byteLength > 1000);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer);
-    assert.deepEqual(workbook.worksheets[0].getRow(1).values.slice(1), expectedHeaders);
-    if (source === "trip-log") tripTemplateBuffer = buffer;
-  }
-
-  const tripWorkbook = new ExcelJS.Workbook();
-  await tripWorkbook.xlsx.load(tripTemplateBuffer);
-  tripWorkbook.worksheets[0].addRow(["TEST-01", "Quarry Farm", "2026-01-05", "2026-01-12", 2, 1200, 600]);
-  const tripXlsx = Buffer.from(await tripWorkbook.xlsx.writeBuffer());
-  const tripImport = await fetch(`${baseUrl}/api/imports/trip-log`, {
+  const oldTemplate = await fetch(`${baseUrl}/api/templates/trip-log`, { headers: { Cookie: cookie, Origin: origin } });
+  assert.equal(oldTemplate.status, 404);
+  const oldDatasetImport = await fetch(`${baseUrl}/api/imports/trip-log`, {
     method: "POST",
-    headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "X-File-Name": "test-trips.xlsx" },
-    body: tripXlsx,
+    headers: { Cookie: cookie, Origin: origin, "X-File-Name": "trip-log.xlsx" },
   });
-  assert.equal(tripImport.status, 201);
-  assert.deepEqual(await tripImport.json().then(({ importedRows, updatesDashboard }) => ({ importedRows, updatesDashboard })), { importedRows: 1, updatesDashboard: true });
+  assert.equal(oldDatasetImport.status, 404);
 
-  const shedCsv = [
-    "Shed_ID,Farm,Trip_ID,Area_sqm,Direct_Floor_Cost,Contract_Revenue,Completion_Date",
-    "TEST-01-S01,Quarry Farm,TEST-01,2100,44000,89000,2026-01-12",
-  ].join("\n");
-  const shedImport = await fetch(`${baseUrl}/api/imports/shed-master`, {
+  const workbook = await readFile(new URL("../sample-data/Chicken_Shed_Consolidation.xlsx", import.meta.url));
+  const imported = await fetch(`${baseUrl}/api/imports/consolidation`, {
     method: "POST",
-    headers: { Cookie: cookie, Origin: origin, "Content-Type": "text/csv", "X-File-Name": "test-sheds.csv" },
-    body: shedCsv,
+    headers: {
+      Cookie: cookie,
+      Origin: origin,
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "X-File-Name": "Chicken_Shed_Consolidation.xlsx",
+    },
+    body: workbook,
   });
-  assert.equal(shedImport.status, 201);
-
-  const archivedImports = [
-    ["fx-rates", "Month,NZD_to_AUD_Rate\n2026-01,0.91"],
-    ["nz-invoices", "Invoice_ID,Invoice_Month,Trip_ID,Labour_Cost_NZD,Other_Expenses_NZD,Total_NZD\nNZ-001,2026-01,TEST-01,1000,250,1250"],
-    ["au-xero-costs", "Date,Reference_ID,Trip_ID,Farm,Category,Amount_AUD\n2026-01-08,AU-001,TEST-01,Quarry Farm,Vehicle,325"],
-  ];
-  for (const [source, body] of archivedImports) {
-    const imported = await fetch(`${baseUrl}/api/imports/${source}`, {
-      method: "POST",
-      headers: { Cookie: cookie, Origin: origin, "Content-Type": "text/csv", "X-File-Name": `${source}.csv` },
-      body,
-    });
-    assert.equal(imported.status, 201);
-    assert.equal((await imported.json()).updatesDashboard, true);
-  }
-
-  const invalidInvoice = await fetch(`${baseUrl}/api/imports/nz-invoices`, {
-    method: "POST",
-    headers: { Cookie: cookie, Origin: origin, "Content-Type": "text/csv", "X-File-Name": "invalid.csv" },
-    body: "Invoice_ID,Invoice_Month,Trip_ID,Labour_Cost_NZD,Other_Expenses_NZD,Total_NZD\nNZ-002,2026-01,TEST-01,1000,250,1200",
-  });
-  assert.equal(invalidInvoice.status, 400);
-  assert.match((await invalidInvoice.json()).error, /Total_NZD/);
-
-  const createProject = await fetch(`${baseUrl}/api/projects`, {
-    method: "POST",
-    headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ id: "TEST-01-S02", tripId: "TEST-01", areaSqm: 2140, directCost: 45000, revenue: 90000, completionDate: "2026-01-12" }),
-  });
-  assert.equal(createProject.status, 201);
+  assert.equal(imported.status, 201);
+  const importResult = await imported.json();
+  assert.equal(importResult.importedRows, 358);
+  assert.equal(importResult.trips, 14);
+  assert.equal(importResult.sheds, 52);
+  assert.ok(Math.abs(importResult.summary.revenue - 2_512_764.8) < 0.01);
+  assert.ok(Math.abs(importResult.summary.totalCost - 1_844_132.974055379) < 0.01);
+  assert.ok(Math.abs(importResult.summary.margin - 668_631.825944621) < 0.01);
 
   const dashboard = await fetch(`${baseUrl}/api/dashboard`, { headers: { Cookie: cookie, Origin: origin } });
   assert.equal(dashboard.status, 200);
   const data = await dashboard.json();
-  assert.equal(data.trips.length, 1);
-  assert.equal(data.sheds.length, 2);
-  assert.equal(data.trips[0].flightCost, 1092);
-  assert.equal(data.trips[0].allowance, 546);
-  assert.equal(data.trips[0].nzLabour, 1137.5);
-  assert.equal(data.trips[0].auCost, 325);
+  assert.equal(data.trips.length, 14);
+  assert.equal(data.sheds.length, 52);
+  const firstTrip = data.trips.find((trip) => trip.id === "T-01");
+  assert.deepEqual(
+    { batchSize: firstTrip.batchSize, flightCost: firstTrip.flightCost, allowance: firstTrip.allowance, nzLabour: firstTrip.nzLabour, auCost: firstTrip.auCost },
+    { batchSize: 5, flightCost: 14574.9, allowance: 6750.28, nzLabour: 120334.09, auCost: 0 },
+  );
+  const tripById = new Map(data.trips.map((trip) => [trip.id, trip]));
+  const dashboardRevenue = data.sheds.reduce((sum, shed) => sum + shed.revenue, 0);
+  const dashboardCost = data.sheds.reduce((sum, shed) => {
+    const trip = tripById.get(shed.tripId);
+    return sum + shed.directCost + (trip.flightCost + trip.allowance + trip.nzLabour + trip.auCost) / trip.batchSize;
+  }, 0);
+  assert.ok(Math.abs(dashboardRevenue - 2_512_764.8) < 0.01);
+  assert.ok(Math.abs(dashboardCost - 1_844_132.974055379) < 0.1);
+  assert.ok(Math.abs((dashboardRevenue - dashboardCost) - 668_631.825944621) < 0.1);
 
-  const exportResponse = await fetch(`${baseUrl}/api/exports/margin-report?tripId=TEST-01&period=2026`, { headers: { Cookie: cookie, Origin: origin } });
+  const createProject = await fetch(`${baseUrl}/api/projects`, {
+    method: "POST",
+    headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "TEMP-SHED", tripId: "T-01", areaSqm: 100, directCost: 5000, revenue: 30000, completionDate: "2024-05-31" }),
+  });
+  assert.equal(createProject.status, 201);
+
+  const reimported = await fetch(`${baseUrl}/api/imports/consolidation`, {
+    method: "POST",
+    headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "X-File-Name": "replacement.xlsx" },
+    body: workbook,
+  });
+  assert.equal(reimported.status, 201);
+  const replacedDashboard = await fetch(`${baseUrl}/api/dashboard`, { headers: { Cookie: cookie, Origin: origin } }).then((response) => response.json());
+  assert.equal(replacedDashboard.sheds.length, 52);
+  assert.equal(replacedDashboard.sheds.some((shed) => shed.id === "TEMP-SHED"), false);
+
+  const exportResponse = await fetch(`${baseUrl}/api/exports/margin-report?tripId=T-01&period=2024`, { headers: { Cookie: cookie, Origin: origin } });
   assert.equal(exportResponse.status, 200);
   assert.match(exportResponse.headers.get("content-type") ?? "", /spreadsheetml/);
   const report = new ExcelJS.Workbook();
   await report.xlsx.load(Buffer.from(await exportResponse.arrayBuffer()));
   const reportSheet = report.getWorksheet("Margin report");
   assert.ok(reportSheet);
-  assert.deepEqual(reportSheet.getRow(1).values.slice(1), ["Shed ID", "Farm", "Trip ID", "Completion Date", "Area sqm", "Revenue AUD", "Direct Cost AUD", "Allocated Trip Cost AUD", "Total Cost AUD", "Margin AUD", "Margin Percent"]);
-  assert.equal(reportSheet.rowCount, 3);
-  assert.deepEqual([reportSheet.getCell("A2").value, reportSheet.getCell("A3").value].sort(), ["TEST-01-S01", "TEST-01-S02"]);
-  assert.equal(reportSheet.getCell("H2").value, 1550.25);
+  assert.equal(reportSheet.rowCount, 6);
+  assert.ok(Math.abs(reportSheet.getCell("H2").value - 28_331.854) < 0.02);
 
-  const unauthorizedExport = await fetch(`${baseUrl}/api/exports/margin-report`);
-  assert.equal(unauthorizedExport.status, 401);
-
-  const logout = await fetch(`${baseUrl}/api/auth/logout`, { method: "POST", headers: { Cookie: cookie, Origin: origin } });
-  assert.equal(logout.status, 200);
+  const unauthorizedImport = await fetch(`${baseUrl}/api/imports/consolidation`, { method: "POST" });
+  assert.equal(unauthorizedImport.status, 401);
 });

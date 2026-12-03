@@ -4,9 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   allocatedTripCost,
   shedEconomics,
-  sheds as demoSheds,
+  sheds as initialSheds,
   tripCost,
-  trips as demoTrips,
+  trips as initialTrips,
   type FarmName,
   type Shed,
   type Trip,
@@ -24,22 +24,6 @@ const views: { label: View; icon: string }[] = [
   { label: "Scenario analysis", icon: "SA" },
   { label: "Data quality", icon: "DQ" },
 ];
-
-const sourceTemplates: Record<string, string[]> = {
-  "Shed master": ["Shed_ID", "Farm", "Trip_ID", "Area_sqm", "Direct_Floor_Cost", "Contract_Revenue", "Completion_Date"],
-  "Trip log": ["Trip_ID", "Farm", "Start_Date", "End_Date", "Sheds_Completed", "Flight_Cost", "Food_Allowance"],
-  "NZ invoices": ["Invoice_ID", "Invoice_Month", "Trip_ID", "Labour_Cost_NZD", "Other_Expenses_NZD", "Total_NZD"],
-  "AU Xero costs": ["Date", "Reference_ID", "Trip_ID", "Farm", "Category", "Amount_AUD"],
-  "FX rates": ["Month", "NZD_to_AUD_Rate"],
-};
-
-const sourceSlugs: Record<string, string> = {
-  "Shed master": "shed-master",
-  "Trip log": "trip-log",
-  "NZ invoices": "nz-invoices",
-  "AU Xero costs": "au-xero-costs",
-  "FX rates": "fx-rates",
-};
 
 const aud = new Intl.NumberFormat("en-AU", {
   style: "currency",
@@ -73,8 +57,8 @@ export function DashboardApp() {
   const [period, setPeriod] = useState("All time");
   const [importOpen, setImportOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
-  const [shedRecords, setShedRecords] = useState<Shed[]>(demoSheds);
-  const [tripRecords, setTripRecords] = useState<Trip[]>(demoTrips);
+  const [shedRecords, setShedRecords] = useState<Shed[]>(initialSheds);
+  const [tripRecords, setTripRecords] = useState<Trip[]>(initialTrips);
 
   useEffect(() => {
     let active = true;
@@ -176,10 +160,18 @@ export function DashboardApp() {
           {view === "Projects" && <Projects records={filteredSheds} tripRecords={tripRecords} onAdd={() => setProjectOpen(true)} />}
           {view === "Trips & costs" && <TripsAndCosts farm={farm} selectedTrip={tripId} tripRecords={tripRecords} />}
           {view === "Scenario analysis" && <ScenarioAnalysis records={shedRecords} tripRecords={tripRecords} />}
-          {view === "Data quality" && <DataQuality />}
+          {view === "Data quality" && <DataQuality records={shedRecords} tripRecords={tripRecords} />}
         </div>
       </main>
-      {importOpen && <ImportModal onClose={() => setImportOpen(false)} onImported={refreshDashboard} />}
+      {importOpen && <ImportModal onClose={() => setImportOpen(false)} onImported={async () => {
+        const refreshed = await refreshDashboard();
+        if (refreshed) {
+          setFarm("All farms");
+          setTripId("All trips");
+          setPeriod("All time");
+        }
+        return refreshed;
+      }} />}
       {projectOpen && <ProjectModal tripRecords={tripRecords} onClose={() => setProjectOpen(false)} onCreated={async () => { await refreshDashboard(); setProjectOpen(false); }} />}
     </div>
   );
@@ -284,7 +276,7 @@ function Topbar({ onImport, onExport, onLogout }: { onImport: () => void; onExpo
       <div className="breadcrumb">Australian operations&nbsp; / &nbsp;<strong>Margin monitor</strong></div>
       <div className="top-actions">
         <button className="button secondary" type="button" disabled={exporting} onClick={runExport}>{exporting ? "Exporting…" : "Export Excel"}</button>
-        <button className="button primary" type="button" onClick={onImport}>Import data</button>
+        <button className="button primary" type="button" onClick={onImport}>Import workbook</button>
         <button className="user-chip" type="button" onClick={onLogout} aria-label="Sign out"><div className="avatar">FM</div><div className="user-copy"><strong>Filokreto Director</strong><span>Sign out</span></div></button>
       </div>
       {exportError && <p className="topbar-error" role="alert">{exportError}</p>}
@@ -302,10 +294,10 @@ function MobileTabs({ active, onChange }: { active: View; onChange: (view: View)
 
 function PageHeading({ view, children }: { view: View; children?: React.ReactNode }) {
   const copy: Record<View, { eyebrow: string; title: string; subtitle: string }> = {
-    Overview: { eyebrow: "Decision overview", title: "Australian operations", subtitle: "Logistics-inclusive performance across 52 completed floor units." },
+    Overview: { eyebrow: "Decision overview", title: "Australian operations", subtitle: "Logistics-inclusive performance from the consolidated workbook." },
     Projects: { eyebrow: "Portfolio detail", title: "Farm and shed performance", subtitle: "Trace every completed floor from contract revenue to final margin." },
     "Trips & costs": { eyebrow: "Allocation model", title: "Trips and shared costs", subtitle: "See how crew-trip costs are distributed across each delivery batch." },
-    "Scenario analysis": { eyebrow: "Planning tool", title: "Batch-size simulator", subtitle: "Model the margin effect of completing one to six sheds per trip." },
+    "Scenario analysis": { eyebrow: "Planning tool", title: "Batch-size simulator", subtitle: "Model the margin effect of completing one to eight sheds per trip." },
     "Data quality": { eyebrow: "Model assurance", title: "Data quality and reconciliation", subtitle: "Monitor the checks that keep margin reporting accurate and repeatable." },
   };
   return (
@@ -422,10 +414,10 @@ function TripsAndCosts({ farm, selectedTrip, tripRecords }: { farm: "All farms" 
   const visibleTrips = tripRecords.filter((trip) => (farm === "All farms" || trip.farm === farm) && (selectedTrip === "All trips" || trip.id === selectedTrip));
   const total = visibleTrips.reduce((sum, trip) => sum + tripCost(trip), 0);
   const components = [
-    ["NZ labour", visibleTrips.reduce((sum, item) => sum + item.nzLabour, 0)],
+    ["NZ invoices", visibleTrips.reduce((sum, item) => sum + item.nzLabour, 0)],
     ["AU-side costs", visibleTrips.reduce((sum, item) => sum + item.auCost, 0)],
     ["Flights", visibleTrips.reduce((sum, item) => sum + item.flightCost, 0)],
-    ["Allowances", visibleTrips.reduce((sum, item) => sum + item.allowance, 0)],
+    ["Food allowance", visibleTrips.reduce((sum, item) => sum + item.allowance, 0)],
   ] as const;
   return (
     <div className="section-grid">
@@ -443,9 +435,9 @@ type ScenarioInputs = { batch: number; revenue: number; direct: number; trip: nu
 
 function ScenarioAnalysis({ records, tripRecords }: { records: Shed[]; tripRecords: Trip[] }) {
   const actuals = useMemo<ScenarioInputs>(() => ({
-    batch: tripRecords.length ? Math.min(6, Math.max(1, Math.round(average(tripRecords, (item) => item.batchSize)))) : 4,
-    revenue: records.length ? average(records, (item) => item.revenue) : 88500,
-    direct: records.length ? average(records, (item) => item.directCost) : 45800,
+    batch: tripRecords.length ? Math.min(8, Math.max(1, Math.round(average(tripRecords, (item) => item.batchSize)))) : 4,
+    revenue: records.length ? Math.max(30000, average(records, (item) => item.revenue)) : 48300,
+    direct: records.length ? Math.max(5000, average(records, (item) => item.directCost)) : 5000,
     trip: tripRecords.length ? Math.max(5000, average(tripRecords, tripCost)) : 32500,
   }), [records, tripRecords]);
   const [overrides, setOverrides] = useState<Partial<ScenarioInputs>>({});
@@ -453,22 +445,21 @@ function ScenarioAnalysis({ records, tripRecords }: { records: Shed[]; tripRecor
   const revenue = overrides.revenue ?? actuals.revenue;
   const direct = overrides.direct ?? actuals.direct;
   const trip = overrides.trip ?? actuals.trip;
-  const directStep = actuals.direct < 5000 ? 50 : 500;
-  const revenueBounds = currencyBounds(actuals.revenue, 70000, 110000, 500);
-  const directBounds = currencyBounds(actuals.direct, 30000, 60000, directStep);
+  const revenueMax = Math.max(110000, Math.ceil((actuals.revenue * 1.25) / 500) * 500);
+  const directMax = Math.max(60000, Math.ceil((actuals.direct * 1.25) / 500) * 500);
   const tripMax = Math.max(50000, Math.ceil((actuals.trip * 1.25) / 500) * 500);
   const costPerShed = direct + trip / batch;
   const margin = revenue - costPerShed;
   const marginPct = revenue ? (margin / revenue) * 100 : 0;
   const gap = marginPct - marginTarget;
-  const scenarios = Array.from({ length: 6 }, (_, index) => ({ size: index + 1, value: revenue ? ((revenue - direct - trip / (index + 1)) / revenue) * 100 : 0 }));
+  const scenarios = Array.from({ length: 8 }, (_, index) => ({ size: index + 1, value: revenue ? ((revenue - direct - trip / (index + 1)) / revenue) * 100 : 0 }));
   const change = (key: keyof ScenarioInputs) => (value: number) => setOverrides((current) => ({ ...current, [key]: value }));
   return (
     <div className="scenario-layout">
-      <section className="panel"><div className="panel-header"><div><h2>Scenario assumptions</h2><p>Starts with averages from the current data</p></div><button className="button secondary scenario-reset" type="button" onClick={() => setOverrides({})}>Reset to actuals</button></div>
-        <RangeControl label="Sheds completed per trip" value={`${batch}`} min={1} max={6} step={1} current={batch} onChange={change("batch")} />
-        <RangeControl label="Revenue per shed" value={aud.format(revenue)} min={revenueBounds.min} max={revenueBounds.max} step={500} current={revenue} onChange={change("revenue")} />
-        <RangeControl label="Direct cost per shed" value={aud.format(direct)} min={directBounds.min} max={directBounds.max} step={directStep} current={direct} onChange={change("direct")} />
+      <section className="panel"><div className="panel-header"><div><h2>Scenario assumptions</h2><p>Starts with workbook averages within the allowed minimums</p></div><button className="button secondary scenario-reset" type="button" onClick={() => setOverrides({})}>Reset inputs</button></div>
+        <RangeControl label="Sheds completed per trip" value={`${batch}`} min={1} max={8} step={1} current={batch} onChange={change("batch")} />
+        <RangeControl label="Revenue per shed" value={aud.format(revenue)} min={30000} max={revenueMax} step={500} current={revenue} onChange={change("revenue")} />
+        <RangeControl label="Direct cost per shed" value={aud.format(direct)} min={5000} max={directMax} step={500} current={direct} onChange={change("direct")} />
         <RangeControl label="Fixed trip cost" value={aud.format(trip)} min={5000} max={tripMax} step={500} current={trip} onChange={change("trip")} />
       </section>
       <section className="panel scenario-result"><div className="scenario-kicker">Projected gross margin</div><div className="scenario-big">{pct(marginPct)}</div><div className="scenario-caption">{gap >= 0 ? `${gap.toFixed(1)} points above` : `${Math.abs(gap).toFixed(1)} points below`} the {marginTarget}% target</div>
@@ -483,13 +474,6 @@ function average<T>(items: T[], getValue: (item: T) => number) {
   return items.reduce((sum, item) => sum + getValue(item), 0) / items.length;
 }
 
-function currencyBounds(value: number, defaultMin: number, defaultMax: number, step: number) {
-  return {
-    min: Math.max(0, Math.min(defaultMin, Math.floor((value * 0.75) / step) * step)),
-    max: Math.max(defaultMax, Math.ceil((value * 1.25) / step) * step),
-  };
-}
-
 function targetComparison(value: number) {
   const gap = value - marginTarget;
   return `${Math.abs(gap).toFixed(1)} pts ${gap >= 0 ? "above" : "below"} target`;
@@ -499,64 +483,55 @@ function RangeControl({ label, value, min, max, step, current, onChange }: { lab
   return <div className="control-group"><div className="control-row"><label>{label}</label><span className="control-value">{value}</span></div><input className="range" type="range" min={min} max={max} step={step} value={current} onChange={(event) => onChange(Number(event.target.value))} aria-label={label} /></div>;
 }
 
-function DataQuality() {
-  const checks = [
-    ["Unique shed identifiers", "52 of 52 records have a valid Shed ID"],
-    ["Trip linkage", "Every completed shed maps to one crew trip"],
-    ["FX rate coverage", "Monthly NZD-to-AUD reference rates are present"],
-    ["GST treatment", "All imported values are marked GST exclusive"],
-    ["Allocation reconciliation", "Allocated trip totals equal source trip costs"],
-    ["Repeatability", "Repeated model refreshes produce identical totals"],
+function DataQuality({ records, tripRecords }: { records: Shed[]; tripRecords: Trip[] }) {
+  const tripIds = new Set(tripRecords.map((trip) => trip.id));
+  const uniqueSheds = new Set(records.map((shed) => shed.id)).size;
+  const linkedSheds = records.filter((shed) => tripIds.has(shed.tripId)).length;
+  const countMismatches = tripRecords.filter((trip) => records.filter((shed) => shed.tripId === trip.id).length !== trip.batchSize);
+  const calculatedSheds = records.filter((shed) => Object.values(shedEconomics(shed, tripRecords)).every(Number.isFinite)).length;
+  const sourceTripCost = tripRecords.reduce((sum, trip) => sum + tripCost(trip), 0);
+  const allocatedTripCostTotal = records.reduce((sum, shed) => sum + shedEconomics(shed, tripRecords).logistics, 0);
+  const allocationVariance = allocatedTripCostTotal - sourceTripCost;
+  const checks: [string, string, boolean][] = [
+    ["Unique shed identifiers", `${uniqueSheds} unique IDs across ${records.length} Shed_Master rows`, uniqueSheds === records.length],
+    ["Trip linkage", `${linkedSheds} of ${records.length} sheds map to a Trip_Log record`, linkedSheds === records.length],
+    ["Shed count reconciliation", countMismatches.length ? `${countMismatches.length} trips differ from Sheds_Completed` : "Every trip matches its Shed_Master row count", countMismatches.length === 0],
+    ["Cost and margin formulas", `${calculatedSheds} of ${records.length} sheds have complete calculated results`, calculatedSheds === records.length],
+    ["Allocation reconciliation", `${preciseAud.format(Math.abs(allocationVariance))} variance between source and allocated trip costs`, Math.abs(allocationVariance) < 0.02],
+    ["Workbook replacement", "One consolidated workbook supplies all five source tabs", true],
   ];
+  const passed = checks.filter(([, , ok]) => ok).length;
   return (
-    <><div className="quality-grid"><article className="quality-card"><div className="quality-icon">AC</div><strong>100%</strong><p>Records pass required identity and relationship checks.</p></article><article className="quality-card"><div className="quality-icon">±</div><strong>0.0%</strong><p>Current reconciliation variance across the illustrative dataset.</p></article><article className="quality-card"><div className="quality-icon">FX</div><strong>18</strong><p>Monthly exchange-rate periods ready for NZD conversion.</p></article></div>
-      <section className="panel"><div className="panel-header"><div><h2>Validation controls</h2><p>Checks run before records enter margin reporting</p></div><span className="delta">All checks passed</span></div><div className="check-list">{checks.map(([title, description]) => <div className="check-item" key={title}><span className="check-mark" aria-hidden="true">✓</span><div className="check-copy"><strong>{title}</strong><span>{description}</span></div><span className="check-state">Passed</span></div>)}</div></section></>
+    <><div className="quality-grid"><article className="quality-card"><div className="quality-icon">ID</div><strong>{records.length ? `${((uniqueSheds / records.length) * 100).toFixed(0)}%` : "0%"}</strong><p>Shed identifiers are unique in the active workbook.</p></article><article className="quality-card"><div className="quality-icon">±</div><strong>{preciseAud.format(Math.abs(allocationVariance))}</strong><p>Variance between trip costs and their shed allocations.</p></article><article className="quality-card"><div className="quality-icon">TR</div><strong>{tripRecords.length}</strong><p>Crew trips loaded from the consolidated workbook.</p></article></div>
+      <section className="panel"><div className="panel-header"><div><h2>Validation controls</h2><p>Checks mirror the workbook consolidation and TripShed_Checking logic</p></div><span className="delta">{passed} of {checks.length} passed</span></div><div className="check-list">{checks.map(([title, description, ok]) => <div className="check-item" key={title}><span className="check-mark" aria-hidden="true">{ok ? "✓" : "!"}</span><div className="check-copy"><strong>{title}</strong><span>{description}</span></div><span className="check-state">{ok ? "Passed" : "Needs review"}</span></div>)}</div></section></>
   );
 }
 
 function ImportModal({ onClose, onImported }: { onClose: () => void; onImported: () => Promise<boolean> }) {
-  const [source, setSource] = useState("Shed master");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const sources = [["Shed master", "Revenue and direct costs"], ["Trip log", "Flights, labour and allowances"], ["NZ invoices", "Intercompany NZD records"], ["AU Xero costs", "Australian-side expenses"], ["FX rates", "Monthly conversion rates"]];
-
-  async function downloadTemplate() {
-    setResult(null);
-    const response = await fetch(`${apiUrl}/api/templates/${sourceSlugs[source]}`, { credentials: "include" });
-    if (!response.ok) {
-      setResult({ type: "error", message: "The template could not be downloaded." });
-      return;
-    }
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${sourceSlugs[source]}-template.xlsx`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
+  const requiredTabs = ["Shed_Master", "Trip_Log", "NZ_Invoices", "OZ_Xero_Costs", "FX_Rates"];
 
   async function importFile() {
     if (!selectedFile) return;
     setBusy(true);
     setResult(null);
     try {
-      const response = await fetch(`${apiUrl}/api/imports/${sourceSlugs[source]}`, {
+      const response = await fetch(`${apiUrl}/api/imports/consolidation`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": selectedFile.type || "application/octet-stream", "X-File-Name": encodeURIComponent(selectedFile.name) },
         body: selectedFile,
       });
-      const data = await response.json() as { error?: string; importedRows?: number; updatesDashboard?: boolean };
+      const data = await response.json() as { error?: string; importedRows?: number; sheds?: number; trips?: number };
       if (!response.ok) {
         setResult({ type: "error", message: data.error ?? "The spreadsheet could not be imported." });
         return;
       }
       await onImported();
-      const followUp = data.updatesDashboard === false ? " Stored for reconciliation; this source does not update dashboard totals yet." : "";
-      setResult({ type: "success", message: `${data.importedRows ?? 0} rows imported successfully.${followUp}` });
+      setResult({ type: "success", message: `${data.sheds ?? 0} sheds across ${data.trips ?? 0} trips imported. The previous dataset was replaced.` });
       setSelectedFile(null);
       if (fileRef.current) fileRef.current.value = "";
     } catch {
@@ -568,13 +543,13 @@ function ImportModal({ onClose, onImported }: { onClose: () => void; onImported:
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="import-title"><div className="modal-header"><div><h2 id="import-title">Import source data</h2><p>Select the dataset, then attach its latest Excel or CSV export.</p></div><button className="close-button" type="button" onClick={onClose} aria-label="Close import dialog">×</button></div>
-        <div className="modal-body"><div className="source-grid">{sources.map(([title, description]) => <button className={`source-option ${source === title ? "selected" : ""}`} type="button" key={title} onClick={() => { setSource(title); setCopied(false); setSelectedFile(null); setResult(null); }}><strong>{title}</strong><span>{description}</span></button>)}</div>
+      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="import-title"><div className="modal-header"><div><h2 id="import-title">Import consolidated workbook</h2><p>Upload one Excel workbook to replace all current dashboard data.</p></div><button className="close-button" type="button" onClick={onClose} aria-label="Close import dialog">×</button></div>
+        <div className="modal-body">
           <div className="template-guide">
-            <div className="template-guide-head"><div><strong>Excel import template</strong><span>Download the formatted workbook or copy its required headers.</span></div><div className="template-actions"><button className="button secondary" type="button" onClick={async () => { await navigator.clipboard.writeText(sourceTemplates[source].join("\t")); setCopied(true); }}>{copied ? "Copied" : "Copy headers"}</button><button className="button template-button" type="button" onClick={downloadTemplate}>Download .xlsx</button></div></div>
-            <div className="column-chips">{sourceTemplates[source].map((column) => <code key={column}>{column}</code>)}</div>
+            <div className="template-guide-head"><div><strong>Required workbook tabs</strong><span>The formulas are recalculated from these source tabs during import.</span></div></div>
+            <div className="column-chips">{requiredTabs.map((tab) => <code key={tab}>{tab}</code>)}</div>
           </div>
-          <div className="drop-zone"><strong>{source} file</strong><span>Accepted formats: .xlsx and .csv · Maximum 5,000 rows</span><input ref={fileRef} type="file" accept=".xlsx,.csv" hidden onChange={(event) => { setSelectedFile(event.target.files?.[0] ?? null); setResult(null); }} /><button className="button secondary" type="button" onClick={() => fileRef.current?.click()}>Choose file</button>{selectedFile && <div className="file-name">Ready to import: {selectedFile.name}</div>}{selectedFile && <button className="button primary import-action" type="button" disabled={busy} onClick={importFile}>{busy ? "Validating…" : "Validate and import"}</button>}{result && <div className={`import-result ${result.type}`} role="status">{result.message}</div>}</div>
+          <div className="drop-zone"><strong>Consolidation workbook</strong><span>Accepted format: .xlsx · Importing replaces the existing dataset</span><input ref={fileRef} type="file" accept=".xlsx" hidden onChange={(event) => { setSelectedFile(event.target.files?.[0] ?? null); setResult(null); }} /><button className="button secondary" type="button" onClick={() => fileRef.current?.click()}>Choose workbook</button>{selectedFile && <div className="file-name">Ready to import: {selectedFile.name}</div>}{selectedFile && <button className="button primary import-action" type="button" disabled={busy} onClick={importFile}>{busy ? "Validating…" : "Replace data and import"}</button>}{result && <div className={`import-result ${result.type}`} role="status">{result.message}</div>}</div>
         </div>
       </section>
     </div>
